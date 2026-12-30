@@ -1,0 +1,215 @@
+
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+   function isAdmin() {
+  return signedIn()
+    && (
+      request.auth.uid == 'F1AsZprZpyeoMkGs5Anq7DQKioA3'
+      || request.auth.uid == 'dXiJNTl8KBN9lj1ofRa0Yl5DLvD2'
+    );
+}
+
+    function isActiveMember() {
+      return signedIn()
+        && request.auth.token.email_verified == true
+        && exists(
+          /databases/$(database)/documents/users/$(request.auth.uid)
+        )
+        && get(
+          /databases/$(database)/documents/users/$(request.auth.uid)
+        ).data.status == 'active'
+        && get(
+          /databases/$(database)/documents/users/$(request.auth.uid)
+        ).data.emailVerified == true
+        && get(
+          /databases/$(database)/documents/users/$(request.auth.uid)
+        ).data.role in ['student', 'staff', 'admin'];
+    }
+
+    function isActiveReporter() {
+      return isActiveMember()
+        && get(
+          /databases/$(database)/documents/users/$(request.auth.uid)
+        ).data.role in ['student', 'staff'];
+    }
+
+    match /users/{userId} {
+
+      allow create: if signedIn()
+        && request.auth.uid == userId
+        && request.resource.data.uid == userId
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.emailVerified == false
+        && (
+          (
+            request.resource.data.role == 'student'
+            && request.resource.data.status == 'pending'
+            && request.resource.data.rollNo is string
+            && request.resource.data.rollNo.size() > 0
+            && request.resource.data.keys().hasOnly([
+              'uid', 'name', 'email', 'role', 'status',
+              'rollNo', 'createdAt', 'emailVerified'
+            ])
+          )
+          ||
+          (
+            request.resource.data.role == 'staff'
+            && request.resource.data.status == 'pending'
+            && request.resource.data.email.matches(
+              '^[^@]+@scholar\\.tu\\.edu\\.pk$'
+            )
+            && request.resource.data.keys().hasOnly([
+              'uid', 'name', 'email', 'role',
+              'status', 'createdAt', 'emailVerified'
+            ])
+          )
+        );
+
+      allow get: if signedIn()
+        && (request.auth.uid == userId || isAdmin());
+
+      allow list: if isAdmin();
+
+      allow update: if signedIn()
+        && request.auth.uid == userId
+        && resource.data.role == 'staff'
+        && resource.data.status == 'pending'
+        && request.auth.token.email_verified == true
+        && request.resource.data.status == 'active'
+        && request.resource.data.emailVerified == true
+        && request.resource.data.diff(resource.data)
+          .affectedKeys().hasOnly(['status', 'emailVerified']);
+
+      allow update: if isAdmin()
+        && resource.data.role == 'student'
+        && resource.data.status == 'pending'
+        && request.resource.data.status in ['active', 'rejected']
+        && request.resource.data.diff(resource.data)
+          .affectedKeys().hasOnly(['status']);
+
+      allow update: if signedIn()
+        && request.auth.uid == userId
+        && resource.data.role == 'student'
+        && resource.data.status == 'pending'
+        && request.auth.token.email_verified == true
+        && request.resource.data.emailVerified == true
+        && request.resource.data.diff(resource.data)
+          .affectedKeys().hasOnly(['emailVerified']);
+
+      allow update: if isAdmin()
+        && request.auth.uid == userId
+        && resource.data.role == 'admin'
+        && resource.data.status == 'active'
+        && request.auth.token.email_verified == true
+        && request.resource.data.emailVerified == true
+        && request.resource.data.diff(resource.data)
+          .affectedKeys().hasOnly(['emailVerified']);
+
+      allow delete: if false;
+    }
+
+    match /items/{itemId} {
+
+      // Active members can view item reports.
+      allow read: if isActiveMember();
+
+      // Only active students and staff can create reports.
+      allow create: if isActiveReporter()
+        && request.resource.data.keys().hasAll([
+          'type',
+          'itemName',
+          'category',
+          'description',
+          'location',
+          'itemDate',
+          'reportedBy',
+          'reporterEmail',
+          'status',
+          'createdAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'type',
+          'itemName',
+          'category',
+          'description',
+          'location',
+          'itemDate',
+          'reportedBy',
+          'reporterEmail',
+          'status',
+          'createdAt'
+        ])
+        && request.resource.data.type in ['lost', 'found']
+        && request.resource.data.itemName is string
+        && request.resource.data.itemName.size() > 0
+        && request.resource.data.category is string
+        && request.resource.data.description is string
+        && request.resource.data.location is string
+        && request.resource.data.itemDate is timestamp
+        && request.resource.data.reportedBy == request.auth.uid
+        && request.resource.data.reporterEmail == request.auth.token.email
+        && request.resource.data.status == 'open'
+        && request.resource.data.createdAt == request.time;
+
+      // Editing and deleting are disabled for now.
+      allow update, delete: if false;
+    }
+    
+    match /notifications/{notificationId} {
+
+      // Users can read only their own notifications.
+      allow read: if isActiveMember()
+        && resource.data.userId == request.auth.uid;
+
+      // Only the admin can create notifications.
+      allow create: if isAdmin()
+        && request.resource.data.keys().hasAll([
+          'userId',
+          'title',
+          'message',
+          'type',
+          'isRead',
+          'createdAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'userId',
+          'title',
+          'message',
+          'type',
+          'isRead',
+          'createdAt',
+          'itemId'
+        ])
+        && exists(
+          /databases/$(database)/documents/users/$(request.resource.data.userId)
+        )
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.message is string
+        && request.resource.data.message.size() > 0
+        && request.resource.data.type in ['account', 'item']
+        && request.resource.data.isRead == false
+        && request.resource.data.createdAt == request.time;
+
+      // Users can only mark their own notifications as read.
+      allow update: if isActiveMember()
+        && resource.data.userId == request.auth.uid
+        && request.resource.data.diff(resource.data)
+          .affectedKeys().hasOnly(['isRead'])
+        && request.resource.data.isRead == true;
+
+      allow delete: if false;
+    }
+
+  }
+}
